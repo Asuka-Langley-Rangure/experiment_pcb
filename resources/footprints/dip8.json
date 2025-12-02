@@ -1,0 +1,32 @@
+{
+    "name": "DIP-8-300",
+    "description": "Standard DIP-8 footprint, 7.62mm body",
+    "pitch": 2.54,
+    "pads": [
+        {"number": 1, "shape": "rect", "size": [1.6, 2.0], "drill": 0.8, "position": [-3.81, 3.81], "clearance": 0.25, "maskExpansion": 0.05, "plated": true, "layer": "Top"},
+        {"number": 2, "shape": "rect", "size": [1.6, 2.0], "drill": 0.8, "position": [-1.27, 3.81], "clearance": 0.25, "maskExpansion": 0.05, "plated": true, "layer": "Top"},
+        {"number": 3, "shape": "rect", "size": [1.6, 2.0], "drill": 0.8, "position": [1.27, 3.81], "clearance": 0.25, "maskExpansion": 0.05, "plated": true, "layer": "Top"},
+        {"number": 4, "shape": "rect", "size": [1.6, 2.0], "drill": 0.8, "position": [3.81, 3.81], "clearance": 0.25, "maskExpansion": 0.05, "plated": true, "layer": "Top"},
+        {"number": 5, "shape": "rect", "size": [1.6, 2.0], "drill": 0.8, "position": [3.81, -3.81], "clearance": 0.25, "maskExpansion": 0.05, "plated": true, "layer": "Top"},
+        {"number": 6, "shape": "rect", "size": [1.6, 2.0], "drill": 0.8, "position": [1.27, -3.81], "clearance": 0.25, "maskExpansion": 0.05, "plated": true, "layer": "Top"},
+        {"number": 7, "shape": "rect", "size": [1.6, 2.0], "drill": 0.8, "position": [-1.27, -3.81], "clearance": 0.25, "maskExpansion": 0.05, "plated": true, "layer": "Top"},
+        {"number": 8, "shape": "rect", "size": [1.6, 2.0], "drill": 0.8, "position": [-3.81, -3.81], "clearance": 0.25, "maskExpansion": 0.05, "plated": true, "layer": "Top"}
+    ],
+    "pins": [],
+    "silks": [
+        {"start": [-5, 5], "end": [5, 5], "width": 0.15, "color": "#ffffff"},
+        {"start": [5, 5], "end": [5, -5], "width": 0.15, "color": "#ffffff"},
+        {"start": [5, -5], "end": [-5, -5], "width": 0.15, "color": "#ffffff"},
+        {"start": [-5, -5], "end": [-5, 5], "width": 0.15, "color": "#ffffff"}
+    ],
+    "texts": [
+        {"text": "DIP-8", "position": [0, 6], "size": 1.5, "font": "Helvetica"}
+    ],
+    "holes": [
+        {"position": [-6, 0], "drill": 2.5, "clearance": 0.4, "plated": false, "annularRing": 0.0, "note": "Mounting hole L"},
+        {"position": [6, 0], "drill": 2.5, "clearance": 0.4, "plated": false, "annularRing": 0.0, "note": "Mounting hole R"}
+    ]
+}
+
+
+

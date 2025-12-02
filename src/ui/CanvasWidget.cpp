@@ -8,18 +8,69 @@
 #include <QGraphicsSimpleTextItem>
 #include <QGraphicsView>
 #include <QHash>
+#include <QLineF>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QScrollBar>
 #include <QWheelEvent>
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace {
 constexpr double kGridStep = 0.5;
 constexpr int kDataTypeRole = 0;
 constexpr int kDataIndexRole = 1;
 constexpr int kShapeTypeRole = 2;
+constexpr double kShapeLineWidth = 0.15;
+constexpr double kMinShapeDragDistance = 1e-3;
+
+bool isShapeTool(CanvasWidget::Tool tool) {
+    return tool == CanvasWidget::Tool::LineShape ||
+           tool == CanvasWidget::Tool::RectShape ||
+           tool == CanvasWidget::Tool::CircleShape;
+}
+
+QRectF normalizedRect(const QPointF& start, const QPointF& end) {
+    QRectF rect(start, end);
+    return rect.normalized();
+}
+
+bool hasMeaningfulDrag(const QPointF& start, const QPointF& end) {
+    return QLineF(start, end).length() >= kMinShapeDragDistance;
+}
+
+GraphicShape createShapeFromDrag(CanvasWidget::Tool tool,
+                                 const QPointF& start,
+                                 const QPointF& end) {
+    switch (tool) {
+    case CanvasWidget::Tool::LineShape:
+        return GraphicShape(GraphicShapeType::Line, start, end, kShapeLineWidth, Qt::white);
+    case CanvasWidget::Tool::RectShape: {
+        QRectF rect = normalizedRect(start, end);
+        GraphicShape shape(GraphicShapeType::Rectangle,
+                           rect.topLeft(),
+                           rect.bottomRight(),
+                           kShapeLineWidth,
+                           QColor("#0bd0ff"));
+        shape.setRect(rect);
+        return shape;
+    }
+    case CanvasWidget::Tool::CircleShape: {
+        QRectF rect = normalizedRect(start, end);
+        GraphicShape shape(GraphicShapeType::Circle,
+                           rect.topLeft(),
+                           rect.bottomRight(),
+                           kShapeLineWidth,
+                           QColor("#ffbf00"));
+        shape.setRect(rect);
+        return shape;
+    }
+    default:
+        break;
+    }
+    return {};
+}
 }
 
 CanvasWidget::CanvasWidget(QWidget* parent)
@@ -49,6 +100,10 @@ Footprint CanvasWidget::footprint() const {
 }
 
 void CanvasWidget::setTool(Tool tool) {
+    if (m_isDrawingShape && tool != m_activeShapeTool) {
+        m_isDrawingShape = false;
+        viewport()->update();
+    }
     m_tool = tool;
 }
 
@@ -77,6 +132,16 @@ void CanvasWidget::mousePressEvent(QMouseEvent* event) {
 
     if (event->button() == Qt::LeftButton) {
         auto scenePos = mapToSceneSnap(event->pos());
+
+        if (isShapeTool(m_tool)) {
+            m_isDrawingShape = true;
+            m_activeShapeTool = m_tool;
+            m_drawStart = scenePos;
+            m_drawCurrent = scenePos;
+            viewport()->update();
+            event->accept();
+            return;
+        }
 
         if (m_tool == Tool::Select) {
             QGraphicsView::mousePressEvent(event);
@@ -108,37 +173,6 @@ void CanvasWidget::mousePressEvent(QMouseEvent* event) {
         case Tool::Hole: {
             MountHole hole(scenePos, 2.5);
             m_fp.addHole(hole);
-            break;
-        }
-        case Tool::LineShape: {
-            GraphicShape shape(GraphicShapeType::Line,
-                               scenePos - QPointF(2.0, 0.0),
-                               scenePos + QPointF(2.0, 0.0),
-                               0.15,
-                               Qt::white);
-            m_fp.addShape(shape);
-            break;
-        }
-        case Tool::RectShape: {
-            QRectF rect(scenePos - QPointF(1.0, 0.5), QSizeF(2.0, 1.0));
-            GraphicShape shape(GraphicShapeType::Rectangle,
-                               rect.topLeft(),
-                               rect.bottomRight(),
-                               0.15,
-                               QColor("#0bd0ff"));
-            shape.setRect(rect);
-            m_fp.addShape(shape);
-            break;
-        }
-        case Tool::CircleShape: {
-            QRectF rect(scenePos - QPointF(1.0, 1.0), QSizeF(2.0, 2.0));
-            GraphicShape shape(GraphicShapeType::Circle,
-                               rect.topLeft(),
-                               rect.bottomRight(),
-                               0.15,
-                               QColor("#ffbf00"));
-            shape.setRect(rect);
-            m_fp.addShape(shape);
             break;
         }
         case Tool::Select:
@@ -180,6 +214,14 @@ void CanvasWidget::mouseMoveEvent(QMouseEvent* event) {
         return;
     }
 
+    if (m_isDrawingShape) {
+        m_drawCurrent = mapToSceneSnap(event->pos());
+        updateStatusFromCursor(event->pos());
+        viewport()->update();
+        event->accept();
+        return;
+    }
+
     updateStatusFromCursor(event->pos());
     QGraphicsView::mouseMoveEvent(event);
 }
@@ -190,6 +232,49 @@ void CanvasWidget::mouseReleaseEvent(QMouseEvent* event) {
         unsetCursor();
         event->accept();
         return;
+    }
+
+    if (m_isDrawingShape) {
+        if (event->button() == Qt::RightButton) {
+            m_isDrawingShape = false;
+            viewport()->update();
+            event->accept();
+            return;
+        }
+        if (event->button() == Qt::LeftButton) {
+            m_drawCurrent = mapToSceneSnap(event->pos());
+            QPointF start = m_drawStart;
+            QPointF end = m_drawCurrent;
+            m_isDrawingShape = false;
+            viewport()->update();
+            if (!hasMeaningfulDrag(start, end) || !isShapeTool(m_activeShapeTool)) {
+                event->accept();
+                return;
+            }
+            Footprint before = m_fp;
+            GraphicShape shape = createShapeFromDrag(m_activeShapeTool, start, end);
+            m_fp.addShape(shape);
+            auto after = m_fp;
+            if (m_stack) {
+                m_stack->push({
+                    [this, after]() {
+                        m_fp = after;
+                        rebuildScene();
+                        emit footprintChanged(m_fp);
+                    },
+                    [this, before]() {
+                        m_fp = before;
+                        rebuildScene();
+                        emit footprintChanged(m_fp);
+                    }
+                });
+            } else {
+                rebuildScene();
+                emit footprintChanged(m_fp);
+            }
+            event->accept();
+            return;
+        }
     }
 
     if (event->button() == Qt::LeftButton && m_tool == Tool::Select) {
@@ -397,7 +482,46 @@ void CanvasWidget::drawBackground(QPainter* painter, const QRectF& rect) {
 void CanvasWidget::drawForeground(QPainter* painter, const QRectF& rect) {
     Q_UNUSED(rect);
     DrawingEngine::drawFootprint(painter, m_fp);
+    drawShapePreview(painter);
     drawSelectionOverlay(painter);
+}
+
+void CanvasWidget::drawShapePreview(QPainter* painter) {
+    if (!m_isDrawingShape || !isShapeTool(m_activeShapeTool)) return;
+
+    painter->save();
+    QPen pen(Qt::white, 0);
+    pen.setStyle(Qt::DashLine);
+    switch (m_activeShapeTool) {
+    case Tool::LineShape:
+        pen.setColor(Qt::white);
+        break;
+    case Tool::RectShape:
+        pen.setColor(QColor("#0bd0ff"));
+        break;
+    case Tool::CircleShape:
+        pen.setColor(QColor("#ffbf00"));
+        break;
+    default:
+        break;
+    }
+    painter->setPen(pen);
+    painter->setBrush(Qt::NoBrush);
+
+    switch (m_activeShapeTool) {
+    case Tool::LineShape:
+        painter->drawLine(QLineF(m_drawStart, m_drawCurrent));
+        break;
+    case Tool::RectShape:
+        painter->drawRect(normalizedRect(m_drawStart, m_drawCurrent));
+        break;
+    case Tool::CircleShape:
+        painter->drawEllipse(normalizedRect(m_drawStart, m_drawCurrent));
+        break;
+    default:
+        break;
+    }
+    painter->restore();
 }
 
 void CanvasWidget::drawSelectionOverlay(QPainter* painter) {
@@ -527,4 +651,3 @@ void CanvasWidget::deleteSelection() {
         emit footprintChanged(m_fp);
     }
 }
-

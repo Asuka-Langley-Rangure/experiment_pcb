@@ -41,6 +41,7 @@ private:
     void handleSelectionChanged();
     void deleteSelection();
     void drawSelectionOverlay(QPainter* painter);
+    void drawShapePreview(QPainter* painter);
     QVector<QVariantMap> selectedElements() const;
     void restoreSelection();
 
@@ -51,5 +52,8 @@ private:
     QPoint m_lastPanPos;
     QVector<QVariantMap> m_lastSelection;
     bool m_blockSelectionSignals{false};
+    bool m_isDrawingShape{false};
+    Tool m_activeShapeTool{Tool::LineShape};
+    QPointF m_drawStart{0.0, 0.0};
+    QPointF m_drawCurrent{0.0, 0.0};
 };
-

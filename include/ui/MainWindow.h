@@ -10,6 +10,7 @@
 class CanvasWidget;
 class PropertyPanel;
 class LibraryPanel;
+class LayerManagerWidget;
 class QAction;
 
 class MainWindow : public QMainWindow {
@@ -33,13 +34,17 @@ private:
     CanvasWidget* m_canvas{nullptr};
     PropertyPanel* m_properties{nullptr};
     LibraryPanel* m_libraryPanel{nullptr};
+    LayerManagerWidget* m_layerManager{nullptr};
 
     QAction* m_actionUndo{nullptr};
     QAction* m_actionRedo{nullptr};
     QAction* m_actionSave{nullptr};
     QAction* m_actionOpen{nullptr};
     QAction* m_actionDRC{nullptr};
+    QAction* m_actionAutoLayout{nullptr};
+    QAction* m_actionPlaceComponent{nullptr};
+    QAction* m_actionWire{nullptr};
+    QAction* m_actionCopper{nullptr};
 };
-
 
 

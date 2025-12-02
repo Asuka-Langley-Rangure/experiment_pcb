@@ -19,6 +19,7 @@ signals:
     void footprintRequested(const QString& name);
     void newFootprintRequested();
     void deleteFootprintRequested(const QString& name);
+    void placeFootprintRequested(const QString& name);
 
 private slots:
     void refreshList();
@@ -26,6 +27,7 @@ private slots:
     void onItemActivated();
     void onNewClicked();
     void onDeleteClicked();
+    void onPlaceClicked();
 
 private:
     FootprintLibrary* m_library{nullptr};
@@ -33,6 +35,7 @@ private:
     QLineEdit* m_search{nullptr};
     QPushButton* m_newButton{nullptr};
     QPushButton* m_deleteButton{nullptr};
+    QPushButton* m_placeButton{nullptr};
 };
 
 

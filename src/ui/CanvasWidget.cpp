@@ -4,6 +4,7 @@
 
 #include <QGraphicsEllipseItem>
 #include <QGraphicsLineItem>
+#include <QGraphicsPathItem>
 #include <QGraphicsScene>
 #include <QGraphicsSimpleTextItem>
 #include <QGraphicsView>
@@ -24,6 +25,8 @@ constexpr int kDataIndexRole = 1;
 constexpr int kShapeTypeRole = 2;
 constexpr double kShapeLineWidth = 0.15;
 constexpr double kMinShapeDragDistance = 1e-3;
+constexpr double kPinHitRadius = 0.75;
+constexpr double kComponentSpacing = 6.0;
 
 bool isShapeTool(CanvasWidget::Tool tool) {
     return tool == CanvasWidget::Tool::LineShape ||
@@ -38,6 +41,15 @@ QRectF normalizedRect(const QPointF& start, const QPointF& end) {
 
 bool hasMeaningfulDrag(const QPointF& start, const QPointF& end) {
     return QLineF(start, end).length() >= kMinShapeDragDistance;
+}
+
+QString defaultReferencePrefix(const QString& footprintName) {
+    for (const auto& ch : footprintName) {
+        if (ch.isLetter()) {
+            return QString(ch).toUpper();
+        }
+    }
+    return QStringLiteral("U");
 }
 
 GraphicShape createShapeFromDrag(CanvasWidget::Tool tool,
@@ -89,6 +101,9 @@ void CanvasWidget::setFootprint(const Footprint& fp) {
     auto previousSelection = m_lastSelection;
     m_blockSelectionSignals = true;
     m_fp = fp;
+    rebuildReferenceCounters();
+    rebuildLayerFilter();
+    ensureNetCounterFromExisting();
     rebuildScene();
     m_blockSelectionSignals = false;
     m_lastSelection = previousSelection;
@@ -104,6 +119,15 @@ void CanvasWidget::setTool(Tool tool) {
         m_isDrawingShape = false;
         viewport()->update();
     }
+    if (tool != Tool::Wire && m_isRouting) {
+        m_isRouting = false;
+        m_routeStartPin.reset();
+        viewport()->update();
+    }
+    if (tool != Tool::CopperPour && m_isDrawingCopper) {
+        m_isDrawingCopper = false;
+        viewport()->update();
+    }
     m_tool = tool;
 }
 
@@ -111,6 +135,69 @@ void CanvasWidget::setCommandStack(CommandStack* stack) {
     m_stack = stack;
 }
 
+void CanvasWidget::setComponentPrototype(const Footprint& fp) {
+    m_componentPrototype = fp;
+    m_hasComponentPrototype = true;
+}
+
+void CanvasWidget::setVisibleLayers(const QStringList& layers) {
+    m_visibleLayers = layers;
+    m_visibleLayerSet = QSet<QString>(layers.begin(), layers.end());
+    m_filterLayers = !layers.isEmpty();
+    rebuildScene();
+}
+
+void CanvasWidget::setActiveLayer(const QString& layer) {
+    if (layer.isEmpty()) return;
+    m_activeLayer = layer;
+}
+
+void CanvasWidget::autoArrangeSelectedComponents() {
+    QVector<int> selectedIndices;
+    for (auto* item : scene()->selectedItems()) {
+        if (item->data(kDataTypeRole).toString() == "component") {
+            selectedIndices.push_back(item->data(kDataIndexRole).toInt());
+        }
+    }
+    if (selectedIndices.size() < 2) return;
+
+    Footprint before = m_fp;
+    auto nets = m_fp.nets();
+    auto& components = m_fp.components();
+
+    auto connectivityScore = [&](int idx) {
+        const QString ref = components.at(idx).reference();
+        int score = 0;
+        for (const auto& net : nets) {
+            for (const auto& pin : net.pins()) {
+                if (pin.reference == ref) {
+                    score++;
+                }
+            }
+        }
+        return score;
+    };
+
+    std::sort(selectedIndices.begin(), selectedIndices.end(), [&](int a, int b) {
+        return connectivityScore(a) > connectivityScore(b);
+    });
+
+    QPointF centroid(0, 0);
+    for (int idx : selectedIndices) {
+        centroid += components.at(idx).position();
+    }
+    centroid /= selectedIndices.size();
+
+    double cursorX = centroid.x();
+    double baseY = centroid.y();
+    for (int idx : selectedIndices) {
+        auto& comp = components[idx];
+        comp.setPosition(QPointF(cursorX, baseY));
+        cursorX += comp.size().width() + kComponentSpacing;
+    }
+
+    commitFootprintChange(before);
+}
 void CanvasWidget::wheelEvent(QWheelEvent* event) {
     constexpr double scaleFactor = 1.15;
     if (event->angleDelta().y() > 0) {
@@ -139,6 +226,40 @@ void CanvasWidget::mousePressEvent(QMouseEvent* event) {
             m_drawStart = scenePos;
             m_drawCurrent = scenePos;
             viewport()->update();
+            event->accept();
+            return;
+        }
+
+        if (m_tool == Tool::CopperPour) {
+            m_isDrawingCopper = true;
+            m_copperStart = scenePos;
+            m_copperCurrent = scenePos;
+            viewport()->update();
+            event->accept();
+            return;
+        }
+
+        if (m_tool == Tool::PlaceComponent && m_hasComponentPrototype) {
+            Footprint before = m_fp;
+            ComponentInstance instance = ComponentInstance::fromFootprint(
+                m_componentPrototype,
+                nextReferenceFor(m_componentPrototype.name()),
+                m_activeLayer);
+            instance.setPosition(scenePos);
+            m_fp.addComponent(instance);
+            commitFootprintChange(before);
+            event->accept();
+            return;
+        }
+
+        if (m_tool == Tool::Wire) {
+            auto pin = hitTestPin(scenePos);
+            if (pin.has_value()) {
+                m_isRouting = true;
+                m_routeStartPin = pin;
+                m_routePreview = scenePos;
+                viewport()->update();
+            }
             event->accept();
             return;
         }
@@ -222,6 +343,22 @@ void CanvasWidget::mouseMoveEvent(QMouseEvent* event) {
         return;
     }
 
+    if (m_isDrawingCopper) {
+        m_copperCurrent = mapToSceneSnap(event->pos());
+        updateStatusFromCursor(event->pos());
+        viewport()->update();
+        event->accept();
+        return;
+    }
+
+    if (m_isRouting) {
+        m_routePreview = mapToSceneSnap(event->pos());
+        updateStatusFromCursor(event->pos());
+        viewport()->update();
+        event->accept();
+        return;
+    }
+
     updateStatusFromCursor(event->pos());
     QGraphicsView::mouseMoveEvent(event);
 }
@@ -277,6 +414,63 @@ void CanvasWidget::mouseReleaseEvent(QMouseEvent* event) {
         }
     }
 
+    if (m_isDrawingCopper) {
+        if (event->button() == Qt::RightButton) {
+            m_isDrawingCopper = false;
+            viewport()->update();
+            event->accept();
+            return;
+        }
+        if (event->button() == Qt::LeftButton) {
+            m_copperCurrent = mapToSceneSnap(event->pos());
+            QRectF rect = normalizedRect(m_copperStart, m_copperCurrent);
+            m_isDrawingCopper = false;
+            viewport()->update();
+            if (!rect.isValid() || rect.width() < kMinShapeDragDistance || rect.height() < kMinShapeDragDistance) {
+                event->accept();
+                return;
+            }
+            Footprint before = m_fp;
+            CopperPour pour(rect, m_activeLayer, 0.3);
+            m_fp.addCopperPour(pour);
+            commitFootprintChange(before);
+            event->accept();
+            return;
+        }
+    }
+
+    if (m_isRouting) {
+        if (event->button() == Qt::RightButton) {
+            m_isRouting = false;
+            m_routeStartPin.reset();
+            viewport()->update();
+            event->accept();
+            return;
+        }
+        if (event->button() == Qt::LeftButton) {
+            auto endPin = hitTestPin(mapToSceneSnap(event->pos()));
+            if (m_routeStartPin && endPin && !(m_routeStartPin->reference == endPin->reference && m_routeStartPin->pinNumber == endPin->pinNumber)) {
+                Footprint before = m_fp;
+                NetConnection net(nextNetName());
+                net.pins().push_back(*m_routeStartPin);
+                net.pins().push_back(*endPin);
+                if (const auto* compStart = componentByReference(m_routeStartPin->reference)) {
+                    net.waypoints().push_back(componentPinPosition(*compStart, m_routeStartPin->pinNumber));
+                }
+                if (const auto* compEnd = componentByReference(endPin->reference)) {
+                    net.waypoints().push_back(componentPinPosition(*compEnd, endPin->pinNumber));
+                }
+                m_fp.addNet(net);
+                commitFootprintChange(before);
+            }
+            m_isRouting = false;
+            m_routeStartPin.reset();
+            viewport()->update();
+            event->accept();
+            return;
+        }
+    }
+
     if (event->button() == Qt::LeftButton && m_tool == Tool::Select) {
         Footprint before = m_fp;
         bool changed = false;
@@ -320,27 +514,16 @@ void CanvasWidget::mouseReleaseEvent(QMouseEvent* event) {
                     m_fp.holes()[index].setPosition(pos);
                     changed = true;
                 }
+            } else if (type == "component" && index < m_fp.components().size()) {
+                auto pos = item->pos();
+                if (m_fp.components()[index].position() != pos) {
+                    m_fp.components()[index].setPosition(pos);
+                    changed = true;
+                }
             }
         }
         if (changed) {
-            auto after = m_fp;
-            if (m_stack) {
-                m_stack->push({
-                    [this, after]() {
-                        m_fp = after;
-                        rebuildScene();
-                        emit footprintChanged(m_fp);
-                    },
-                    [this, before]() {
-                        m_fp = before;
-                        rebuildScene();
-                        emit footprintChanged(m_fp);
-                    }
-                });
-            } else {
-                rebuildScene();
-                emit footprintChanged(m_fp);
-            }
+            commitFootprintChange(before);
         }
     }
 
@@ -361,6 +544,7 @@ void CanvasWidget::rebuildScene() {
 
     int idx = 0;
     for (const auto& pad : m_fp.pads()) {
+        if (!isLayerVisible(pad.layer())) continue;
         auto rect = QRectF(-pad.size().width() / 2, -pad.size().height() / 2,
                            pad.size().width(), pad.size().height());
         auto item = scene()->addRect(rect, QPen(Qt::transparent, 0.5), QBrush(Qt::NoBrush));
@@ -372,6 +556,7 @@ void CanvasWidget::rebuildScene() {
     }
     idx = 0;
     for (const auto& pin : m_fp.pins()) {
+        if (!isLayerVisible(pin.layer())) continue;
         auto item = scene()->addEllipse(-0.5, -0.5, 1.0, 1.0, QPen(Qt::transparent, 0.5), QBrush(Qt::NoBrush));
         item->setPos(pin.position());
         item->setFlag(QGraphicsItem::ItemIsSelectable);
@@ -429,6 +614,51 @@ void CanvasWidget::rebuildScene() {
         item->setData(kDataIndexRole, idx++);
         item->setData(kShapeTypeRole, static_cast<int>(shape.type()));
     }
+
+    idx = 0;
+    for (const auto& component : m_fp.components()) {
+        if (!isLayerVisible(component.layer())) continue;
+        QRectF rect(QPointF(-component.size().width() / 2.0, -component.size().height() / 2.0), component.size());
+        auto item = scene()->addRect(rect, QPen(QColor("#0bd0ff"), 0.2), QBrush(Qt::NoBrush));
+        item->setPos(component.position());
+        item->setFlag(QGraphicsItem::ItemIsSelectable);
+        item->setFlag(QGraphicsItem::ItemIsMovable);
+        item->setData(kDataTypeRole, "component");
+        item->setData(kDataIndexRole, idx);
+        auto label = new QGraphicsSimpleTextItem(component.reference(), item);
+        label->setBrush(Qt::white);
+        label->setPos(-component.size().width() / 2.0, -component.size().height() / 2.0 - 1.0);
+        ++idx;
+    }
+
+    idx = 0;
+    for (const auto& net : m_fp.nets()) {
+        QVector<QPointF> nodes;
+        for (const auto& ref : net.pins()) {
+            if (const auto* comp = componentByReference(ref.reference)) {
+                nodes.push_back(componentPinPosition(*comp, ref.pinNumber));
+            }
+        }
+        if (nodes.size() < 2) {
+            ++idx;
+            continue;
+        }
+        for (int i = 1; i < nodes.size(); ++i) {
+            auto item = scene()->addLine(QLineF(nodes[i - 1], nodes[i]), QPen(QColor("#38ff5e"), 0.25));
+            item->setData(kDataTypeRole, "net");
+            item->setData(kDataIndexRole, idx);
+        }
+        ++idx;
+    }
+
+    idx = 0;
+    for (const auto& pour : m_fp.pours()) {
+        if (!isLayerVisible(pour.layer())) continue;
+        auto item = scene()->addRect(pour.area(), QPen(QColor("#ffaa00"), 0.15, Qt::DashLine), QBrush(Qt::NoBrush));
+        item->setData(kDataTypeRole, "copper");
+        item->setData(kDataIndexRole, idx++);
+        item->setFlag(QGraphicsItem::ItemIsSelectable);
+    }
 }
 
 QPointF CanvasWidget::snapToGrid(const QPointF& pos) const {
@@ -483,6 +713,16 @@ void CanvasWidget::drawForeground(QPainter* painter, const QRectF& rect) {
     Q_UNUSED(rect);
     DrawingEngine::drawFootprint(painter, m_fp);
     drawShapePreview(painter);
+    painter->save();
+    painter->setPen(Qt::NoPen);
+    painter->setBrush(QColor(255, 170, 0, 40));
+    for (const auto& pour : m_fp.pours()) {
+        if (!isLayerVisible(pour.layer())) continue;
+        painter->drawRect(pour.area());
+    }
+    painter->restore();
+    drawCopperPreview(painter);
+    drawRoutingPreview(painter);
     drawSelectionOverlay(painter);
 }
 
@@ -521,6 +761,25 @@ void CanvasWidget::drawShapePreview(QPainter* painter) {
     default:
         break;
     }
+    painter->restore();
+}
+
+void CanvasWidget::drawCopperPreview(QPainter* painter) {
+    if (!m_isDrawingCopper) return;
+    painter->save();
+    painter->setPen(QPen(QColor("#ffaa00"), 0, Qt::DashLine));
+    painter->setBrush(QColor(255, 170, 0, 30));
+    painter->drawRect(normalizedRect(m_copperStart, m_copperCurrent));
+    painter->restore();
+}
+
+void CanvasWidget::drawRoutingPreview(QPainter* painter) {
+    if (!m_isRouting || !m_routeStartPin) return;
+    const auto* comp = componentByReference(m_routeStartPin->reference);
+    if (!comp) return;
+    painter->save();
+    painter->setPen(QPen(QColor("#38ff5e"), 0));
+    painter->drawLine(QLineF(componentPinPosition(*comp, m_routeStartPin->pinNumber), m_routePreview));
     painter->restore();
 }
 
@@ -566,6 +825,24 @@ void CanvasWidget::drawSelectionOverlay(QPainter* painter) {
             case GraphicShapeType::Circle:
                 painter->drawEllipse(shape.rect());
                 break;
+            }
+        } else if (type == "component" && index >= 0 && index < m_fp.components().size()) {
+            const auto& comp = m_fp.components().at(index);
+            QPointF topLeft(comp.position().x() - comp.size().width() / 2.0,
+                            comp.position().y() - comp.size().height() / 2.0);
+            painter->drawRect(QRectF(topLeft, comp.size()));
+        } else if (type == "copper" && index >= 0 && index < m_fp.pours().size()) {
+            painter->drawRect(m_fp.pours().at(index).area());
+        } else if (type == "net" && index >= 0 && index < m_fp.nets().size()) {
+            const auto& net = m_fp.nets().at(index);
+            QVector<QPointF> nodes;
+            for (const auto& pin : net.pins()) {
+                if (const auto* comp = componentByReference(pin.reference)) {
+                    nodes.push_back(componentPinPosition(*comp, pin.pinNumber));
+                }
+            }
+            for (int i = 1; i < nodes.size(); ++i) {
+                painter->drawLine(QLineF(nodes[i - 1], nodes[i]));
             }
         }
     }
@@ -632,6 +909,9 @@ void CanvasWidget::deleteSelection() {
     eraseDescending(m_fp.texts(), indices["text"]);
     eraseDescending(m_fp.holes(), indices["hole"]);
     eraseDescending(m_fp.shapes(), indices["shape"]);
+    eraseDescending(m_fp.components(), indices["component"]);
+    eraseDescending(m_fp.pours(), indices["copper"]);
+    eraseDescending(m_fp.nets(), indices["net"]);
     auto after = m_fp;
     if (m_stack) {
         m_stack->push({
@@ -649,5 +929,125 @@ void CanvasWidget::deleteSelection() {
     } else {
         rebuildScene();
         emit footprintChanged(m_fp);
+    }
+}
+
+void CanvasWidget::rebuildLayerFilter() {
+    QStringList layers;
+    for (const auto& group : m_fp.layerGroups()) {
+        if (!group.isVisible()) continue;
+        for (const auto& layer : group.layers()) {
+            if (!layers.contains(layer)) {
+                layers << layer;
+            }
+        }
+    }
+    m_visibleLayers = layers;
+    m_visibleLayerSet = QSet<QString>(layers.begin(), layers.end());
+    m_filterLayers = !layers.isEmpty();
+    if (!layers.isEmpty() && !layers.contains(m_activeLayer)) {
+        m_activeLayer = layers.first();
+    }
+}
+
+void CanvasWidget::commitFootprintChange(const Footprint& before) {
+    auto after = m_fp;
+    if (m_stack) {
+        m_stack->push({
+            [this, after]() {
+                m_fp = after;
+                rebuildScene();
+                emit footprintChanged(m_fp);
+            },
+            [this, before]() {
+                m_fp = before;
+                rebuildScene();
+                emit footprintChanged(m_fp);
+            }
+        });
+    } else {
+        rebuildScene();
+        emit footprintChanged(m_fp);
+    }
+}
+
+QString CanvasWidget::nextReferenceFor(const QString& footprintName) {
+    const QString prefix = defaultReferencePrefix(footprintName);
+    int count = m_referenceCount.value(prefix, 0) + 1;
+    m_referenceCount[prefix] = count;
+    return QStringLiteral("%1%2").arg(prefix).arg(count);
+}
+
+QString CanvasWidget::nextNetName() {
+    return QStringLiteral("NET%1").arg(m_netCounter++);
+}
+
+QPointF CanvasWidget::componentPinPosition(const ComponentInstance& component, int pinNumber) const {
+    return component.pinScenePosition(pinNumber);
+}
+
+std::optional<NetPinRef> CanvasWidget::hitTestPin(const QPointF& pos) const {
+    for (const auto& component : m_fp.components()) {
+        for (const auto& pin : component.pins()) {
+            const QPointF pinPos = component.pinScenePosition(pin.number);
+            if (QLineF(pinPos, pos).length() <= kPinHitRadius) {
+                return NetPinRef{component.reference(), pin.number};
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+const ComponentInstance* CanvasWidget::componentByReference(const QString& ref) const {
+    for (const auto& component : m_fp.components()) {
+        if (component.reference() == ref) {
+            return &component;
+        }
+    }
+    return nullptr;
+}
+
+int CanvasWidget::componentIndex(const QString& ref) const {
+    for (int i = 0; i < m_fp.components().size(); ++i) {
+        if (m_fp.components().at(i).reference() == ref) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+bool CanvasWidget::isLayerVisible(const QString& layer) const {
+    if (!m_filterLayers || layer.isEmpty()) return true;
+    return m_visibleLayerSet.contains(layer);
+}
+
+void CanvasWidget::rebuildReferenceCounters() {
+    m_referenceCount.clear();
+    for (const auto& component : m_fp.components()) {
+        QString prefix;
+        QString digits;
+        for (const auto& ch : component.reference()) {
+            if (ch.isLetter()) {
+                prefix += ch;
+            } else if (ch.isDigit()) {
+                digits += ch;
+            }
+        }
+        if (prefix.isEmpty()) prefix = QStringLiteral("U");
+        int value = digits.toInt();
+        m_referenceCount[prefix] = std::max(m_referenceCount.value(prefix, 0), value);
+    }
+}
+
+void CanvasWidget::ensureNetCounterFromExisting() {
+    m_netCounter = 1;
+    for (const auto& net : m_fp.nets()) {
+        if (net.name().startsWith(QStringLiteral("NET"))) {
+            bool ok = false;
+            const int num = net.name().mid(3).toInt(&ok);
+            if (ok) {
+                m_netCounter = std::max(m_netCounter, num + 1);
+            }
+        }
     }
 }

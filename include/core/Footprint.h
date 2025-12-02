@@ -1,7 +1,11 @@
 #pragma once
 
+#include "core/ComponentInstance.h"
+#include "core/CopperPour.h"
 #include "core/GraphicShape.h"
+#include "core/LayerGroup.h"
 #include "core/MountHole.h"
+#include "core/NetConnection.h"
 #include "core/Pad.h"
 #include "core/Pin.h"
 #include "core/SilkLine.h"
@@ -44,12 +48,28 @@ public:
     QVector<GraphicShape>& shapes();
     const QVector<GraphicShape>& shapes() const;
 
+    QVector<ComponentInstance>& components();
+    const QVector<ComponentInstance>& components() const;
+
+    QVector<NetConnection>& nets();
+    const QVector<NetConnection>& nets() const;
+
+    QVector<CopperPour>& pours();
+    const QVector<CopperPour>& pours() const;
+
+    QVector<LayerGroup>& layerGroups();
+    const QVector<LayerGroup>& layerGroups() const;
+
     void addPad(const Pad& pad);
     void addPin(const Pin& pin);
     void addSilk(const SilkLine& silk);
     void addText(const TextLabel& text);
     void addHole(const MountHole& hole);
     void addShape(const GraphicShape& shape);
+    void addComponent(const ComponentInstance& component);
+    void addNet(const NetConnection& net);
+    void addCopperPour(const CopperPour& pour);
+    void setLayerGroups(const QVector<LayerGroup>& groups);
 
     QRectF boundingRect() const;
 
@@ -66,7 +86,10 @@ private:
     QVector<TextLabel> m_texts;
     QVector<MountHole> m_holes;
     QVector<GraphicShape> m_shapes;
+    QVector<ComponentInstance> m_components;
+    QVector<NetConnection> m_nets;
+    QVector<CopperPour> m_pours;
+    QVector<LayerGroup> m_layerGroups;
 };
-
 
 

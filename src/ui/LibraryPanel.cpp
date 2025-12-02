@@ -24,10 +24,13 @@ LibraryPanel::LibraryPanel(QWidget* parent)
     auto buttons = new QHBoxLayout();
     m_newButton = new QPushButton(tr("新建"), this);
     m_deleteButton = new QPushButton(tr("删除"), this);
+    m_placeButton = new QPushButton(tr("添加到画布"), this);
     connect(m_newButton, &QPushButton::clicked, this, &LibraryPanel::onNewClicked);
     connect(m_deleteButton, &QPushButton::clicked, this, &LibraryPanel::onDeleteClicked);
+    connect(m_placeButton, &QPushButton::clicked, this, &LibraryPanel::onPlaceClicked);
     buttons->addWidget(m_newButton);
     buttons->addWidget(m_deleteButton);
+    buttons->addWidget(m_placeButton);
     layout->addLayout(buttons);
 }
 
@@ -68,6 +71,12 @@ void LibraryPanel::onDeleteClicked() {
     auto* current = m_list->currentItem();
     if (!current) return;
     emit deleteFootprintRequested(current->data(Qt::UserRole).toString());
+}
+
+void LibraryPanel::onPlaceClicked() {
+    auto* current = m_list->currentItem();
+    if (!current) return;
+    emit placeFootprintRequested(current->data(Qt::UserRole).toString());
 }
 
 

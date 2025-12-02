@@ -5,7 +5,9 @@
 #include <QObject>
 
 Footprint::Footprint(QString name)
-    : m_name(std::move(name)) {}
+    : m_name(std::move(name)) {
+    m_layerGroups = LayerGroup::defaultGroups();
+}
 
 const QString& Footprint::name() const { return m_name; }
 void Footprint::setName(const QString& name) { m_name = name; }
@@ -34,12 +36,28 @@ const QVector<MountHole>& Footprint::holes() const { return m_holes; }
 QVector<GraphicShape>& Footprint::shapes() { return m_shapes; }
 const QVector<GraphicShape>& Footprint::shapes() const { return m_shapes; }
 
+QVector<ComponentInstance>& Footprint::components() { return m_components; }
+const QVector<ComponentInstance>& Footprint::components() const { return m_components; }
+
+QVector<NetConnection>& Footprint::nets() { return m_nets; }
+const QVector<NetConnection>& Footprint::nets() const { return m_nets; }
+
+QVector<CopperPour>& Footprint::pours() { return m_pours; }
+const QVector<CopperPour>& Footprint::pours() const { return m_pours; }
+
+QVector<LayerGroup>& Footprint::layerGroups() { return m_layerGroups; }
+const QVector<LayerGroup>& Footprint::layerGroups() const { return m_layerGroups; }
+
 void Footprint::addPad(const Pad& pad) { m_pads.push_back(pad); }
 void Footprint::addPin(const Pin& pin) { m_pins.push_back(pin); }
 void Footprint::addSilk(const SilkLine& silk) { m_silks.push_back(silk); }
 void Footprint::addText(const TextLabel& text) { m_texts.push_back(text); }
 void Footprint::addHole(const MountHole& hole) { m_holes.push_back(hole); }
 void Footprint::addShape(const GraphicShape& shape) { m_shapes.push_back(shape); }
+void Footprint::addComponent(const ComponentInstance& component) { m_components.push_back(component); }
+void Footprint::addNet(const NetConnection& net) { m_nets.push_back(net); }
+void Footprint::addCopperPour(const CopperPour& pour) { m_pours.push_back(pour); }
+void Footprint::setLayerGroups(const QVector<LayerGroup>& groups) { m_layerGroups = groups; }
 
 QRectF Footprint::boundingRect() const {
     QRectF rect;
@@ -90,6 +108,18 @@ QJsonObject Footprint::toJson() const {
     auto shapes = QJsonArray();
     for (const auto& shape : m_shapes) shapes.append(shape.toJson());
 
+    QJsonArray components;
+    for (const auto& component : m_components) components.append(component.toJson());
+
+    QJsonArray nets;
+    for (const auto& net : m_nets) nets.append(net.toJson());
+
+    QJsonArray pours;
+    for (const auto& pour : m_pours) pours.append(pour.toJson());
+
+    QJsonArray layerGroups;
+    for (const auto& group : m_layerGroups) layerGroups.append(group.toJson());
+
     return {
         {"name", m_name},
         {"description", m_description},
@@ -99,7 +129,11 @@ QJsonObject Footprint::toJson() const {
         {"silks", silks},
         {"texts", texts},
         {"holes", holes},
-        {"shapes", shapes}
+        {"shapes", shapes},
+        {"components", components},
+        {"nets", nets},
+        {"pours", pours},
+        {"layerGroups", layerGroups}
     };
 }
 
@@ -133,10 +167,34 @@ Footprint Footprint::fromJson(const QJsonObject& obj, QString* error) {
         fp.m_shapes.push_back(GraphicShape::fromJson(shape.toObject()));
     }
 
+    const auto components = obj["components"].toArray();
+    for (const auto& component : components) {
+        fp.m_components.push_back(ComponentInstance::fromJson(component.toObject()));
+    }
+
+    const auto nets = obj["nets"].toArray();
+    for (const auto& net : nets) {
+        fp.m_nets.push_back(NetConnection::fromJson(net.toObject()));
+    }
+
+    const auto pours = obj["pours"].toArray();
+    for (const auto& pour : pours) {
+        fp.m_pours.push_back(CopperPour::fromJson(pour.toObject()));
+    }
+
+    const auto groups = obj["layerGroups"].toArray();
+    if (!groups.isEmpty()) {
+        fp.m_layerGroups.clear();
+        for (const auto& group : groups) {
+            fp.m_layerGroups.push_back(LayerGroup::fromJson(group.toObject()));
+        }
+    } else {
+        fp.m_layerGroups = LayerGroup::defaultGroups();
+    }
+
     if (fp.m_pads.isEmpty() && fp.m_pins.isEmpty()) {
         if (error) *error = QObject::tr("Footprint must contain pads or pins.");
     }
 
     return fp;
 }
-

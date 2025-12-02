@@ -2,6 +2,7 @@
 
 #include "io/FootprintSerializer.h"
 #include "ui/CanvasWidget.h"
+#include "ui/LayerManagerWidget.h"
 #include "ui/LibraryPanel.h"
 #include "ui/PropertyPanel.h"
 
@@ -16,6 +17,7 @@
 #include <QSplitter>
 #include <QStatusBar>
 #include <QToolBar>
+#include <QVBoxLayout>
 
 namespace {
 QString resourcesRoot() {
@@ -40,8 +42,14 @@ void MainWindow::setupUi() {
     auto splitter = new QSplitter(this);
     splitter->setOrientation(Qt::Horizontal);
 
-    m_libraryPanel = new LibraryPanel(splitter);
-    splitter->addWidget(m_libraryPanel);
+    auto leftPane = new QWidget(splitter);
+    auto leftLayout = new QVBoxLayout(leftPane);
+    leftLayout->setContentsMargins(0, 0, 0, 0);
+    m_layerManager = new LayerManagerWidget(leftPane);
+    m_libraryPanel = new LibraryPanel(leftPane);
+    leftLayout->addWidget(m_layerManager);
+    leftLayout->addWidget(m_libraryPanel, 1);
+    splitter->addWidget(leftPane);
 
     m_canvas = new CanvasWidget(splitter);
     m_canvas->setCommandStack(&m_commands);
@@ -81,6 +89,10 @@ void MainWindow::setupMenus() {
     auto lineAction = toolBar->addAction(tr("线段"));
     auto rectAction = toolBar->addAction(tr("矩形"));
     auto circleAction = toolBar->addAction(tr("圆形"));
+    m_actionPlaceComponent = toolBar->addAction(tr("元件"));
+    m_actionWire = toolBar->addAction(tr("布线"));
+    m_actionCopper = toolBar->addAction(tr("覆铜"));
+    m_actionAutoLayout = toolBar->addAction(tr("自动布局"));
 
     selectAction->setCheckable(true);
     padAction->setCheckable(true);
@@ -91,6 +103,9 @@ void MainWindow::setupMenus() {
     lineAction->setCheckable(true);
     rectAction->setCheckable(true);
     circleAction->setCheckable(true);
+    m_actionPlaceComponent->setCheckable(true);
+    m_actionWire->setCheckable(true);
+    m_actionCopper->setCheckable(true);
 
     auto group = new QActionGroup(this);
     group->setExclusive(true);
@@ -103,6 +118,9 @@ void MainWindow::setupMenus() {
     group->addAction(lineAction);
     group->addAction(rectAction);
     group->addAction(circleAction);
+    group->addAction(m_actionPlaceComponent);
+    group->addAction(m_actionWire);
+    group->addAction(m_actionCopper);
     selectAction->setChecked(true);
 
     connect(selectAction, &QAction::triggered, this, [&]() { m_canvas->setTool(CanvasWidget::Tool::Select); });
@@ -114,6 +132,10 @@ void MainWindow::setupMenus() {
     connect(lineAction, &QAction::triggered, this, [&]() { m_canvas->setTool(CanvasWidget::Tool::LineShape); });
     connect(rectAction, &QAction::triggered, this, [&]() { m_canvas->setTool(CanvasWidget::Tool::RectShape); });
     connect(circleAction, &QAction::triggered, this, [&]() { m_canvas->setTool(CanvasWidget::Tool::CircleShape); });
+    connect(m_actionPlaceComponent, &QAction::triggered, this, [&]() { m_canvas->setTool(CanvasWidget::Tool::PlaceComponent); });
+    connect(m_actionWire, &QAction::triggered, this, [&]() { m_canvas->setTool(CanvasWidget::Tool::Wire); });
+    connect(m_actionCopper, &QAction::triggered, this, [&]() { m_canvas->setTool(CanvasWidget::Tool::CopperPour); });
+    connect(m_actionAutoLayout, &QAction::triggered, m_canvas, &CanvasWidget::autoArrangeSelectedComponents);
 }
 
 void MainWindow::connectSignals() {
@@ -165,6 +187,7 @@ void MainWindow::connectSignals() {
         m_current = fp;
         m_canvas->setFootprint(m_current);
         m_properties->loadFootprint(m_current);
+        m_layerManager->setLayerGroups(m_current.layerGroups());
         updateTitle();
     });
 
@@ -180,6 +203,7 @@ void MainWindow::connectSignals() {
     connect(m_canvas, &CanvasWidget::footprintChanged, this, [&](const Footprint& fp) {
         m_current = fp;
         m_properties->loadFootprint(m_current);
+        m_layerManager->setLayerGroups(m_current.layerGroups());
         updateTitle();
     });
     connect(m_canvas, &CanvasWidget::cursorPositionChanged, this, [&](const QPointF& pos) {
@@ -220,6 +244,7 @@ void MainWindow::connectSignals() {
         m_current = fp;
         m_canvas->setFootprint(m_current);
         m_properties->loadFootprint(m_current);
+        m_layerManager->setLayerGroups(m_current.layerGroups());
         updateTitle();
     });
 
@@ -229,6 +254,7 @@ void MainWindow::connectSignals() {
         m_current = fp;
         m_canvas->setFootprint(m_current);
         m_properties->loadFootprint(m_current);
+        m_layerManager->setLayerGroups(m_current.layerGroups());
         updateTitle();
     });
 
@@ -237,6 +263,30 @@ void MainWindow::connectSignals() {
         if (!m_library.remove(name, &error)) {
             QMessageBox::warning(this, tr("删除失败"), error);
         }
+    });
+
+    connect(m_libraryPanel, &LibraryPanel::placeFootprintRequested, this, [&](const QString& name) {
+        QString error;
+        auto fp = m_library.load(name, &error);
+        if (!error.isEmpty()) {
+            QMessageBox::warning(this, tr("加载失败"), error);
+            return;
+        }
+        m_canvas->setComponentPrototype(fp);
+        m_canvas->setTool(CanvasWidget::Tool::PlaceComponent);
+        if (m_actionPlaceComponent) {
+            m_actionPlaceComponent->setChecked(true);
+        }
+        statusBar()->showMessage(tr("已加载元件 %1，点击画布以放置").arg(name), 2000);
+    });
+
+    connect(m_layerManager, &LayerManagerWidget::visibleLayersChanged, m_canvas, &CanvasWidget::setVisibleLayers);
+    connect(m_layerManager, &LayerManagerWidget::activeLayerChanged, m_canvas, &CanvasWidget::setActiveLayer);
+    connect(m_layerManager, &LayerManagerWidget::groupsChanged, this, [&](const QVector<LayerGroup>& groups) {
+        Footprint doc = m_canvas->footprint();
+        doc.setLayerGroups(groups);
+        m_canvas->setFootprint(doc);
+        m_current = doc;
     });
 
     m_libraryPanel->setLibrary(&m_library);
@@ -267,6 +317,9 @@ void MainWindow::loadInitialFootprint() {
 
     m_canvas->setFootprint(m_current);
     m_properties->loadFootprint(m_current);
+    if (m_layerManager) {
+        m_layerManager->setLayerGroups(m_current.layerGroups());
+    }
     updateTitle();
 }
 
@@ -277,4 +330,3 @@ void MainWindow::setStatus(const QString& text) {
 void MainWindow::updateTitle() {
     setWindowTitle(tr("PCB Footprint Studio - %1").arg(m_current.name()));
 }
-
